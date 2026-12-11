@@ -170,8 +170,8 @@ struct ModePillStyle: ButtonStyle {
         .labelStyle(PillLabelStyle(iconOnly: iconOnly))
         .font(.system(.subheadline, weight: .medium))
         .foregroundStyle(isOn ? Theme.Text.primary : Theme.Text.secondary)
-        .padding(.horizontal, iconOnly ? Theme.Spacing.snug : Theme.Spacing.md)
-        .frame(minWidth: iconOnly ? max(height, Theme.Size.target) : nil, minHeight: height)
+        .padding(.horizontal, iconOnly ? Theme.Spacing.sm : Theme.Spacing.snug)
+        .frame(minWidth: iconOnly ? max(height, Theme.Size.target) : Theme.Size.target, minHeight: height)
         .background {
           if isOn {
             LitTintBackground(
@@ -201,7 +201,7 @@ private struct PillLabelStyle: LabelStyle {
     if iconOnly {
       configuration.icon
     } else {
-      HStack(spacing: Theme.Spacing.tight) {
+      HStack(spacing: Theme.Spacing.xs) {
         configuration.icon
         configuration.title
       }

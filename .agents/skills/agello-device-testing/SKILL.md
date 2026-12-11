@@ -22,9 +22,9 @@ scripts/sim-launch.sh --mock       # launch with --mock-engine (no host server n
 
 - **Overrides (`BypassSandbox: true`):** `SIM_DEVICE` (`"iPhone 18 Pro"`), `SIM_PORT` (`8091`), `SIM_LOCATION` (`45.5017,-73.5673`), `SIM_GPU` (`Apple_A19_Pro`).
 - **Driving with `mobilebuildmcp`:**
-  1. `manage-workflows({ workflowNames: ["ui-automation"], enable: true })` (once per session).
-  2. `session_set_defaults({ projectPath: ".../Agello.xcodeproj", scheme: "AgelloSim", simulatorId: "<udid>", simulatorName: "iPhone 18 Pro", bundleId: "com.patricedery.agello.sim", derivedDataPath: ".../build/sim/DerivedData" })`.
-  3. Drive via `snapshot_ui`, `screenshot` (`returnFormat: "path"` + `read_file`), `tap`, `batch`, `type_text`, and `wait_for_ui` (e.g., `composer.voice` or `tool.confirm.approve`). Issue `tap`/`batch` promptly before `snapshot_ui` refs expire.
+  1. Call `session_show_defaults` first, then `manage-workflows({ workflowNames: ["simulator", "ui-automation"], enable: true })` if those tools aren't already enabled (or keep them in `.mobilebuildmcp/config.yaml`).
+  2. `session_set_defaults({ projectPath: ".../Agello.xcodeproj", scheme: "AgelloSim", simulatorId: "<udid>", simulatorName: "iPhone 18 Pro", bundleId: "com.patricedery.agello.sim", derivedDataPath: ".../build/sim/DerivedData" })` (or `session_use_defaults_profile({ profile: "sim" })`).
+  3. Drive via `snapshot_ui`, `screenshot` (`returnFormat: "path"` + `read_file`), `tap`, `batch`, `type_text`, and `wait_for_ui` (e.g., `composer.voice` or `tool.confirm.approve`). Issue `tap`/`batch` promptly before `snapshot_ui` refs expire. For SwiftUI visual/layout/a11y polish, pair `AgelloSim` screenshots with the `impeccable` and `axiom` skills.
 - **Exact prompts (no autocorrect):** Use the deep link for UTF-8, LaTeX, code, or multilingual prompts, then refresh `snapshot_ui` and tap `chat.send`:
   ```sh
   xcrun simctl openurl <udid> 'agello://ask?q=Find%20three%20coffee%20shops%20near%20me'
@@ -78,7 +78,7 @@ Full details in [docs/HARNESS.md](../../../docs/HARNESS.md):
   PLATFORM=mac scripts/device-harness.sh gate
   PLATFORM=mac ONLY=AgelloDeviceTests/InferenceScenarioTests/test05_ToolCall scripts/device-harness.sh inference
   ```
-  Seed models via `cp -c` from `~/Models/agello/` into the app container's `Data/Library/Application Support/Models/`. Inspect outside a run with `open -b com.patricedery.agello [--args --mock-engine]` + `cua-driver` MCP; quit via `osascript -e 'tell application id "com.patricedery.agello" to quit'` before the next run.
+  Seed models via `cp -c` from `~/Models/agello/` into the app container's `Data/Library/Application Support/Models/`. Inspect outside a run with `open -b com.patricedery.agello [--args --mock-engine]` + `cua-driver` CLI (or `cua-driver_cua-driver` MCP); quit via `osascript -e 'tell application id "com.patricedery.agello" to quit'` before the next run.
 - **Native `agello` CLI ([docs/CLI.md](../../../docs/CLI.md)):** Defaults to `SIM_GPU=Apple_A19_Pro` (8 GiB simulated limit, `MallocLargeCache=0`; `SIM_GPU=native` for M6 kernels), reads `~/Models/agello` read-only, isolates test home in `build/cli/test-home`:
   ```sh
   swift build -c release --scratch-path build/cli/release
@@ -100,7 +100,14 @@ scripts/device-run.sh screenshot <name>         # unlocked iPhone PNG (only when
 scripts/device-run.sh crashes [pull]            # list/pull crashes -> build/device-run/crashes/
 ```
 
-Symbolicate crashes via `axiom` MCP (`axiom_xcsym_crash`/`triage`/`axiom_get_agent`; never `axiom_xclog_*`). iPhone Mirroring (`com.apple.ScreenContinuity`) is the user's tool only — inspect via `cua-driver` only if already open and explicitly requested.
+Symbolicate crashes via `axiom` MCP (`axiom_xcsym_crash`/`triage`/`axiom_get_agent`; never `axiom_xclog_*`). iPhone Mirroring (`com.apple.ScreenContinuity`) is the user's tool only — inspect via `cua-driver` CLI / `cua-driver_cua-driver` MCP only if already open and explicitly requested.
+
+### Memory, Instruments, MetricKit & Apple Docs MCPs
+
+- **`memorydetective` MCP:** Use for `.memgraph` leak/cycle/retainer/diff investigations (`analyzeMemgraph`, `findCycles`, `findRetainers`, `diffMemgraphs`, `analyzeAbandonedMemory`), Instruments `.trace` analysis (`analyzeAnimationHitches` for 120 Hz ProMotion, `analyzeTimeProfile`, `analyzeAllocations`, `analyzeAppLaunch`, `analyzeMemoryFootprint`, `analyzeHangs`, `analyzeEnergyImpact`, `compareTracesByPattern`), iOS 27 MetricKit payload analysis (`analyzeMetricKitPayload` ↔ `MetricsReporter.swift`), `detectLeaksInXCUITest`/`XCTest`, and Swift symbol queries (`swiftGetSymbolDefinition`, `swiftFindSymbolReferences`, `swiftGetSymbolsOverview`).
+  - **Hardware boundary:** `AgelloSim` only exercises SwiftUI/UIKit/SwiftData memory (no `CLiteRTLM` slice); boot `AgelloSim` via `scripts/sim-launch.sh` first rather than raw `bootAndLaunchForLeakInvestigation` so `agello serve` stays attached. Native `CLiteRTLM`/Metal/ANE/jetsam captures run on Mac CLI (`agello`) or physical iPhone (ask the user first!).
+- **`axiom` MCP:** Pair `axiom_xcprof_*` (`doctor`/`analyze`/`compare`/`record`) and `axiom_xcsym_*` with `axiom_search_skills`/`axiom_get_agent` for Swift 6, SwiftUI, Liquid Glass, SwiftData, concurrency, and accessibility audits (`axiom_xclog_*` stays blocked).
+- **`sosumi` & `context7_context7` MCPs:** Query `sosumi` (`searchAppleDocumentation`, `fetchAppleDocumentation`, `fetchAppleVideoTranscript`) for official iOS 27, Metal 4 / MSL 4.1, CoreAI, `SpeechAnalyzer`, `AlarmKit`, `WeatherKit`, Liquid Glass, `BGContinuedProcessingTask`, and `MetricKit` docs; query `context7_context7` for third-party non-Apple deps (`swift-markdown`, `SwiftMath`, Rust crates).
 
 ## Tuning a prompt or model decision (Mac-first)
 

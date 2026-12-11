@@ -181,12 +181,24 @@ final class AppState {
   /// Thread whose text history the native conversation currently holds. Any assignment means the
   /// conversation was rebuilt or let go, so the files it had read are forgotten.
   @ObservationIgnored var conversationThreadID: UUID? {
-    didSet { heldFiles = nil }
+    didSet {
+      heldFiles = nil
+      heldFilesFirstTurnID = nil
+      if conversationThreadID != oldValue || conversationThreadID == nil {
+        lastSentUserTurnID = nil
+      }
+    }
   }
   /// The files (whole or summarized) the native conversation read with an earlier message of
   /// this chat: follow-ups send only the question while it holds them (``FileContext/heldKey(_:)``).
   /// A reseed replays the turns' text without them, so it ends with any change of conversation.
   @ObservationIgnored var heldFiles: (threadID: UUID, key: String)?
+  /// First user turn that placed ``heldFiles`` into the live KV cache; editing that turn must
+  /// reseed so the files are sent again instead of taking the follow-up shortcut.
+  @ObservationIgnored var heldFilesFirstTurnID: UUID?
+  /// Last completed user turn currently at the tail of the live non-sampling conversation,
+  /// eligible for `< 1 ms` in-place KV rewind on Edit (RT-40).
+  @ObservationIgnored var lastSentUserTurnID: UUID?
   /// The memories chosen for a chat by meaning (``selectMemories(for:firstMessage:)``).
   @ObservationIgnored var memorySelection: (threadID: UUID, texts: [String])?
   /// True while the native conversation holds no turns (fresh load / empty reseed).
@@ -488,6 +500,7 @@ final class AppState {
         appliedSystemPrompt = newOptions.systemPrompt
         appliedToolSetKey = newOptions.toolSetKey
         conversationThreadID = selectedThreadID
+        lastSentUserTurnID = nil
         conversationIsEmpty = history.isEmpty
       } catch {
         generationError = (error as? ChatError)?.displayMessage ?? error.localizedDescription
@@ -557,6 +570,7 @@ final class AppState {
       appliedSystemPrompt = desired.systemPrompt
       appliedToolSetKey = desired.toolSetKey
       conversationThreadID = threadID
+      lastSentUserTurnID = nil
       conversationIsEmpty = history.isEmpty
       return true
     }
@@ -568,6 +582,7 @@ final class AppState {
         generationError = (error as? ChatError)?.displayMessage ?? error.localizedDescription
         return false
       }
+      lastSentUserTurnID = nil
     }
     conversationThreadID = threadID
     conversationIsEmpty = history.isEmpty
@@ -591,7 +606,7 @@ final class AppState {
     }
     return await generate(
       prompt: prompt, imageData: imageData, audioFileURL: audioFileURL, in: thread,
-      history: nil, webSearch: webSearch, remembering: remembering
+      rewind: nil, webSearch: webSearch, remembering: remembering
     ) {
       let turn = ChatTurn(
         role: .user, text: prompt, imageData: imageData, hasAudio: audioFileURL != nil)
@@ -614,6 +629,10 @@ final class AppState {
   /// Answer `reply`'s prompt again as a new version of the reply (the old
   /// one stays reachable through the version switcher). It samples with a seed of its own;
   /// `seed` fixes it, for runs that must repeat (docs/CLI.md).
+  ///
+  /// Regenerate intentionally stays on `reseedSampling` (not in-place KV rewind) because
+  /// `SessionConfig` is immutable after creation: MTP forces greedy decoding and Regenerate
+  /// requires an MTP-off conversation with a fresh `SamplerConfig(seed:)` (probe 18).
   @discardableResult
   func regenerate(_ reply: ChatTurn, in thread: ChatThread, seed: Int? = nil) async -> Bool {
     guard canRegenerate(reply, in: thread), let prompt = promptTurn(of: reply, in: thread) else {
@@ -623,8 +642,9 @@ final class AppState {
     // untrusted shared text stored on the turn is never extracted into persistent memories.
     return await generate(
       prompt: prompt.text, imageData: prompt.imageData, audioFileURL: nil, in: thread,
-      history: thread.textHistory(before: prompt), replacing: reply,
-      webSearch: prompt.parts.webSearch, samplingSeed: seed ?? Int.random(in: 1...Int(Int32.max)),
+      rewind: RewindTarget(history: thread.textHistory(before: prompt), editingTurnID: nil),
+      replacing: reply, webSearch: prompt.parts.webSearch,
+      samplingSeed: seed ?? Int.random(in: 1...Int(Int32.max)),
       remembering: ""
     ) {}
   }
@@ -641,7 +661,8 @@ final class AppState {
     }
     return await generate(
       prompt: prompt, imageData: userTurn.imageData, audioFileURL: nil, in: thread,
-      history: thread.textHistory(before: userTurn), webSearch: webSearch
+      rewind: RewindTarget(history: thread.textHistory(before: userTurn), editingTurnID: userTurn.id),
+      webSearch: webSearch
     ) {
       let turn = ChatTurn(role: .user, text: prompt, imageData: userTurn.imageData)
       if !files.isEmpty || webSearch { turn.parts = MessageParts(files: files, webSearch: webSearch) }
@@ -663,14 +684,15 @@ final class AppState {
     return thread.turns.first { $0.id == parentID && $0.isUser }
   }
 
-  /// Shared generation path. `history` is the text before the new prompt
-  /// when the engine must be rebuilt from an earlier point (regenerate,
-  /// edit); nil continues the visible branch. Once the message is accepted,
-  /// `persist` attaches the user turn (if any), then the reply is added —
-  /// as a new version of `replacing` when given.
+  /// Shared generation path. `rewind` supplies the text history before the
+  /// new prompt when rebuilding from an earlier point (regenerate, edit) and,
+  /// for Edit, the target user turn ID eligible for `< 1 ms` in-place KV rewind;
+  /// nil continues the visible branch. Once accepted, `persist` attaches the
+  /// user turn (if any), then the reply is added — as a new version of
+  /// `replacing` when given.
   private func generate(
     prompt: String, imageData: Data?, audioFileURL: URL?, in thread: ChatThread,
-    history rewound: [(role: ChatRole, text: String)]?, replacing: ChatTurn? = nil,
+    rewind: RewindTarget?, replacing: ChatTurn? = nil,
     webSearch: Bool = false, samplingSeed: Int? = nil, remembering: String? = nil, persist: () -> Void
   ) async -> Bool {
     guard !isGenerating, !isPreparing, !isBenchmarking else { return false }
@@ -728,7 +750,7 @@ final class AppState {
       filesFollowUp = assembled.followUp
     }
 
-    let history = rewound ?? thread.textHistory
+    let history = rewind?.history ?? thread.textHistory
     // With many memories, the chat's are chosen by meaning before its conversation is built.
     await selectMemories(
       for: thread, firstMessage: thread.orderedTurns.first(where: \.isUser)?.text ?? prompt)
@@ -774,77 +796,41 @@ final class AppState {
       }
     }
 
+    // Conditional Vision OCR assist (MS-34): runs off-main before `fitContext` so spotlighted
+    // text from charts/receipts/documents is included in exact token budgeting.
+    if imageData != nil, resolved?.enableVision != false {
+      (enginePrompt, filesFollowUp) = await augmentPromptsWithOCR(
+        enginePrompt, filesFollowUp: filesFollowUp, imageData: imageData)
+      guard !stopped else { return false }
+    }
+
     // One step, so no helper or settings change can empty the conversation between preparing
     // it and checking that this message fits (it would be answered without its history).
-    let promptToFit = enginePrompt
-    let followUp = filesFollowUp
-    let prepared: PreparedSend = await serialized {
-      // Rewinding: the engine holds later turns that must not stay in context.
-      if rewound != nil, self.conversationThreadID == threadID { self.conversationThreadID = nil }
-      guard await self.prepareConversation(threadID: threadID, history: history, forSend: true) else {
-        return .notReady
-      }
-      // Regenerate: a reply that differs from the one it replaces. A rebuilt conversation repeats
-      // its reply (seed 0) and MTP decodes greedily (probe 18), so this one samples with a seed
-      // of its own; the next message rebuilds the usual conversation.
-      if let samplingSeed {
-        do {
-          try await self.engine.reseedSampling(history: history, seed: samplingSeed)
-        } catch {
-          self.conversationThreadID = nil
-          let chatError = error as? ChatError ?? .underlying(message: error.localizedDescription)
-          return .rejected(chatError.displayMessage)
-        }
-      }
-      // The engine may have degraded to text-only (model without executors).
-      if imageData != nil, self.resolved?.enableVision != true {
-        return .rejected("This session is text-only, so images are disabled.")
-      }
-      if audioFileURL != nil, self.resolved?.enableAudio != true {
-        return .rejected("This session is text-only, so voice messages are disabled.")
-      }
-      // Keep the KV cache from overflowing (native heap corruption → crash):
-      // trim the replayed history if this message + a reply wouldn't fit.
-      do {
-        // The conversation already read these files: only the question goes, unless fitting
-        // trimmed it, which rebuilds it from the turns' text, without them.
-        var trimmedForFollowUp = false
-        if let followUp, self.heldFiles?.threadID == threadID, self.heldFiles?.key == followUp.key {
-          trimmedForFollowUp = try await self.engine.fitContext(
-            text: followUp.prompt, imageData: imageData, audioFileURL: audioFileURL, history: history)
-          if !trimmedForFollowUp { return .ready(trimmed: false, prompt: followUp.prompt) }
-        }
-        let trimmed = try await self.engine.fitContext(
-          text: promptToFit, imageData: imageData, audioFileURL: audioFileURL, history: history)
-        let finalPrompt =
-          trimmed
-          ? await self.promptWithEvictedRecall(
-            promptToFit: promptToFit, query: prompt, imageData: imageData,
-            audioFileURL: audioFileURL, history: history)
-          : promptToFit
-        return .ready(trimmed: trimmed || trimmedForFollowUp, prompt: finalPrompt)
-      } catch {
-        // Fitting may have emptied the conversation on its way to this error: reseed first.
-        self.conversationThreadID = nil
-        let chatError = error as? ChatError ?? .underlying(message: error.localizedDescription)
-        return .rejected(chatError.displayMessage)
-      }
-    }
+    let prepared = await prepareSend(
+      PrepareSendRequest(
+        threadID: threadID, query: prompt, promptToFit: enginePrompt, followUp: filesFollowUp,
+        imageData: imageData, audioFileURL: audioFileURL, history: history,
+        rewind: rewind, samplingSeed: samplingSeed))
+    let rewoundInPlace: Bool
     switch prepared {
     case .notReady:
       return false
     case .rejected(let message):
       generationError = message
       return false
-    case .ready(let trimmed, let fitted):
+    case .ready(let trimmed, let fitted, let didRewindInPlace):
       enginePrompt = fitted
+      rewoundInPlace = didRewindInPlace
       if trimmed {
         conversationThreadID = threadID
         notice = String(
           localized: "Older messages were dropped from the model's memory to fit its context window.")
       }
     }
-    guard !stopped else { return false }
+    guard !stopped else {
+      if rewoundInPlace { conversationThreadID = nil }
+      return false
+    }
 
     // Placeholder model turn, mutated live as chunks stream in.
     persist()
@@ -868,6 +854,7 @@ final class AppState {
     scrollToLatestToken &+= 1
     engineState = .generating
     conversationIsEmpty = false
+    lastSentUserTurnID = nil
 
     WebSourcesRecorder.reset()
     TurnContactRoster.reset()
@@ -897,7 +884,17 @@ final class AppState {
     if samplingSeed != nil { conversationThreadID = nil }
     // The conversation read the files with this message: the next ones send only the question.
     if let filesFollowUp, generationError == nil, conversationThreadID == thread.id {
+      let previous = heldFiles
       heldFiles = (thread.id, filesFollowUp.key)
+      if previous?.threadID != thread.id || previous?.key != filesFollowUp.key {
+        heldFilesFirstTurnID = reply.parentID
+      }
+    }
+    // Mark the completed user turn eligible for `< 1 ms` in-place KV rewind on Edit.
+    if replyAlive, reply.stats != nil, generationError == nil, samplingSeed == nil,
+      conversationThreadID == thread.id
+    {
+      lastSentUserTurnID = reply.parentID
     }
     // Sources found by the automatic web_search tool during the reply.
     let toolSources = WebSourcesRecorder.drain()
@@ -924,12 +921,18 @@ final class AppState {
   }
 
   /// The conversation step of a send, run as one serialized operation.
-  private enum PreparedSend: Sendable {
+  fileprivate enum PreparedSend: Sendable {
     /// The model couldn't load or the conversation couldn't be rebuilt (the error is set).
     case notReady
     case rejected(String)
     /// `prompt` is what was fitted: the full file prompt, or the follow-up's.
-    case ready(trimmed: Bool, prompt: String)
+    case ready(trimmed: Bool, prompt: String, rewoundInPlace: Bool)
+  }
+
+  /// Target history and optional last-turn ID when rebuilding or rewinding for Edit/Regenerate.
+  fileprivate struct RewindTarget: Sendable {
+    let history: [(role: ChatRole, text: String)]
+    let editingTurnID: UUID?
   }
 
   /// What became of a helper the scheduler ran.
@@ -1178,4 +1181,136 @@ final class AppState {
   @ObservationIgnored var lastWebPlan: WebContext.Plan?
   /// Sources already attached to the reply before the automatic tool runs.
   @ObservationIgnored var toolSourceOffset = 0
+}
+
+private extension AppState {
+  struct PrepareSendRequest: Sendable {
+    let threadID: UUID
+    let query: String
+    let promptToFit: String
+    let followUp: (key: String, prompt: String)?
+    let imageData: Data?
+    let audioFileURL: URL?
+    let history: [(role: ChatRole, text: String)]
+    let rewind: RewindTarget?
+    let samplingSeed: Int?
+  }
+
+  /// Atomically prepares the conversation (in-place rewind, reseed, or sampling seed) and fits the
+  /// prompt inside one `serialized` step so helpers or dictation cannot clear it in between.
+  func prepareSend(_ request: PrepareSendRequest) async -> PreparedSend {
+    await serialized {
+      // Rewinding: try `< 1 ms` in-place KV rewind when editing the exact last completed user
+      // turn (RT-40); otherwise unbind so `prepareConversation` reseeds cleanly.
+      var rewoundInPlace = false
+      if let rewind = request.rewind, self.conversationThreadID == request.threadID {
+        rewoundInPlace = await self.rewindOrUnbindConversation(
+          threadID: request.threadID, editingTurnID: rewind.editingTurnID,
+          samplingSeed: request.samplingSeed, followUpKey: request.followUp?.key)
+      }
+      guard
+        await self.prepareConversation(
+          threadID: request.threadID, history: request.history, forSend: true)
+      else {
+        if rewoundInPlace { self.conversationThreadID = nil }
+        return .notReady
+      }
+      // Regenerate: a reply that differs from the one it replaces. A rebuilt conversation repeats
+      // its reply (seed 0) and MTP decodes greedily (probe 18), so this one samples with a seed
+      // of its own; the next message rebuilds the usual conversation.
+      if let samplingSeed = request.samplingSeed {
+        do {
+          try await self.engine.reseedSampling(history: request.history, seed: samplingSeed)
+        } catch {
+          self.conversationThreadID = nil
+          let chatError = error as? ChatError ?? .underlying(message: error.localizedDescription)
+          return .rejected(chatError.displayMessage)
+        }
+      }
+      // The engine may have degraded to text-only (model without executors).
+      if request.imageData != nil, self.resolved?.enableVision != true {
+        if rewoundInPlace { self.conversationThreadID = nil }
+        return .rejected("This session is text-only, so images are disabled.")
+      }
+      if request.audioFileURL != nil, self.resolved?.enableAudio != true {
+        if rewoundInPlace { self.conversationThreadID = nil }
+        return .rejected("This session is text-only, so voice messages are disabled.")
+      }
+      // Keep the KV cache from overflowing (native heap corruption → crash):
+      // trim the replayed history if this message + a reply wouldn't fit.
+      do {
+        // The conversation already read these files: only the question goes, unless fitting
+        // trimmed it, which rebuilds it from the turns' text, without them.
+        var trimmedForFollowUp = false
+        if let followUp = request.followUp, self.heldFiles?.threadID == request.threadID,
+          self.heldFiles?.key == followUp.key
+        {
+          trimmedForFollowUp = try await self.engine.fitContext(
+            text: followUp.prompt, imageData: request.imageData, audioFileURL: request.audioFileURL,
+            history: request.history)
+          if !trimmedForFollowUp {
+            return .ready(trimmed: false, prompt: followUp.prompt, rewoundInPlace: rewoundInPlace)
+          }
+        }
+        let trimmed = try await self.engine.fitContext(
+          text: request.promptToFit, imageData: request.imageData,
+          audioFileURL: request.audioFileURL, history: request.history)
+        let finalPrompt =
+          trimmed
+          ? await self.promptWithEvictedRecall(
+            promptToFit: request.promptToFit, query: request.query, imageData: request.imageData,
+            audioFileURL: request.audioFileURL, history: request.history)
+          : request.promptToFit
+        return .ready(
+          trimmed: trimmed || trimmedForFollowUp, prompt: finalPrompt, rewoundInPlace: rewoundInPlace)
+      } catch {
+        // Fitting may have emptied the conversation on its way to this error: reseed first.
+        self.conversationThreadID = nil
+        let chatError = error as? ChatError ?? .underlying(message: error.localizedDescription)
+        return .rejected(chatError.displayMessage)
+      }
+    }
+  }
+
+  /// Attempts `< 1 ms` in-place KV rewind when editing the exact last completed user turn on the
+  /// active non-sampling conversation (RT-40); otherwise unbinds so `prepareConversation` reseeds.
+  func rewindOrUnbindConversation(
+    threadID: UUID, editingTurnID: UUID?, samplingSeed: Int?, followUpKey: String?
+  ) async -> Bool {
+    let filesUnchanged =
+      heldFiles == nil
+      || (heldFiles?.threadID == threadID && heldFiles?.key == followUpKey
+        && heldFilesFirstTurnID != editingTurnID)
+    let canRewindInPlace =
+      editingTurnID != nil && lastSentUserTurnID == editingTurnID
+      && samplingSeed == nil && !optionsDirty && !pendingOptionsApply
+      && filesUnchanged
+    if canRewindInPlace, await engine.rewindLastTurn() {
+      lastSentUserTurnID = nil
+      return true
+    }
+    conversationThreadID = nil
+    return false
+  }
+
+  /// Runs conditional Vision OCR assist (MS-34) once per send, augmenting both `enginePrompt` and
+  /// any held-files `filesFollowUp` prompt when text meets the character threshold.
+  func augmentPromptsWithOCR(
+    _ enginePrompt: String, filesFollowUp: (key: String, prompt: String)?, imageData: Data?
+  ) async -> (String, (key: String, prompt: String)?) {
+    guard let imageData else { return (enginePrompt, filesFollowUp) }
+    if filesFollowUp == nil {
+      let augmented = await ImageTextRecognizer.augmentPrompt(enginePrompt, imageData: imageData)
+      return (augmented, nil)
+    }
+    guard let extractedOCR = await ImageTextRecognizer.recognizeText(in: imageData) else {
+      return (enginePrompt, filesFollowUp)
+    }
+    let augmentedPrompt = ImageTextRecognizer.formatAugmentedPrompt(
+      enginePrompt, extractedText: extractedOCR)
+    let augmentedFollowUp = filesFollowUp.map {
+      ($0.key, ImageTextRecognizer.formatAugmentedPrompt($0.prompt, extractedText: extractedOCR))
+    }
+    return (augmentedPrompt, augmentedFollowUp)
+  }
 }

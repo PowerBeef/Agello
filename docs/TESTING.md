@@ -98,6 +98,12 @@ Everything lands in `build/device-harness/`: a result bundle and the raw `xcodeb
 
 Outside test runs, `scripts/device-run.sh` relaunches the installed app and saves its logs (`logs [seconds]`), captures the iPhone's screen (`screenshot`), and lists or copies Agello's crash reports (`crashes [pull]`). The app logs under the subsystem `com.patricedery.agello`, categories `engine`, `generation` and `lifecycle`.
 
+### Diagnostics, profiling & release audits
+
+- **Crashes & CPU/hang traces (`axiom` MCP):** Symbolicate pulled `.ips` crash reports with `axiom_xcsym_crash` / `axiom_xcsym_triage` and analyze Instruments CPU/hang traces with `axiom_xcprof_*` (`axiom_xclog_*` is disabled by `.agents/hooks/guard-hardware-only.sh`; use `device-run.sh logs` or `xcrun simctl spawn log stream`).
+- **Memory graphs, 120 Hz hitches & MetricKit (`memorydetective` MCP):** Inspect `.memgraph` cycles/retainers/diffs (`analyzeMemgraph`, `diffMemgraphs`, `analyzeAbandonedMemory`), Instruments `.trace` captures (`analyzeAnimationHitches`, `analyzeAllocations`, `analyzeMemoryFootprint`, `analyzeAppLaunch`, `analyzeHangs`, `analyzeEnergyImpact`), and iOS 27 MetricKit payloads (`analyzeMetricKitPayload`, paired with `MetricsReporter.swift`). Keep native `CLiteRTLM`/Metal/ANE traces on real hardware (`AgelloSim` exercises SwiftUI/SwiftData memory only).
+- **Release conformance (`ios-app-store-conformance` skill):** Before TestFlight or App Store upload, run `audit_ios_release_bundle.py` on the compiled Release `.app`/`.xcarchive`/`.ipa` with `--deny-prefix AGELLO_ --deny-prefix HARNESS_ --deny-prefix TEST_RUNNER_ --check-toolchain` (see `.agents/skills/agello-release/SKILL.md`).
+
 ## Without a model
 
 Launch the app with `--mock-engine` (**Product → Scheme → Edit Scheme → Run → Arguments**) to drive the whole interface with a scripted engine: streaming, reasoning, titles, regenerate and edit, without downloading anything. A prompt containing "show me markdown" returns a rich sample with code, a table and math. The unit tests use the same engine.

@@ -84,6 +84,7 @@ actor RemoteChatEngine: ChatEngineProtocol {
   func reseedSampling(history: [(role: ChatRole, text: String)], seed: Int) async throws {
     resetConversationBuffer(history: history, seed: seed)
   }
+  func rewindLastTurn() async -> Bool { false }
 
   private func resetConversationBuffer(history: [(role: ChatRole, text: String)], seed: Int?) {
     self.history = history

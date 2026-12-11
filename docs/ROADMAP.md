@@ -2,21 +2,22 @@
 
 Engineering Agello into the definitive local AI assistant and multi-step agent for **iPhone 17 Pro and newer** — purpose-built around **Gemma 4 E4B** and the **A19 Pro+ heterogeneous silicon architecture** (6-core Apple10+ GPU with per-core Neural Accelerators, Metal 4 / MSL 4.1, 16-core Apple Neural Engine, and 12 GB unified memory on iOS 27.0+).
 
-Updated 2026-11-27. Technical backing: [BACKEND_KNOWLEDGE_BASE.md](BACKEND_KNOWLEDGE_BASE.md) · [archive/runtime-audit-2026-11-21.md](archive/runtime-audit-2026-11-21.md).
+Updated 2026-11-28. Technical backing: [BACKEND_KNOWLEDGE_BASE.md](BACKEND_KNOWLEDGE_BASE.md) · [archive/runtime-audit-2026-11-21.md](archive/runtime-audit-2026-11-21.md).
 
 ## Current status
 
 The handoff between work sessions (injected automatically at startup by `.agents/hooks/session-start.sh`; keep `<= 3 KB`).
 
-- **Active baseline (2026-11-27):**
-  - **Runtime (`../LiteRT-LM`):** Shipped binary release **`agello-one-20261127`** (`3af6200d`, Build **`8931ed8d5a23`**, SwiftPM checksum `7ee6b871…3087d`), synced 1:1 with fork `main` & `Vendor/LiteRT-LM/swift/`. Carries Custom Runtime Audit Waves 1–2 (`5e60ce70`, `9d0bf058`, `3af6200d`: Metal/MSL 4.1 Quantization & FlashAttention D=512 fixes, sparse KV/cache/MTP/Conversation/Jinja/UTF-8 hardening, `CLiteRTLM.exp` 220-symbol hiding, bundled `.dSYM`s, embedded `PrivacyInfo.xcprivacy`, zero forbidden frameworks, and exact FP64 Dual-`GATHER` RoPE surgery).
-  - **Chat model:** `PowerBeef02/gemma-4-E4B-it-litert-lm-fp16-rope` / `gemma-4-E4B-it-agello-v2.litertlm` (`c2758a36`, `3,685,449,728` B, SHA-256 `d6e644ce…ee3bc`: `BLOCKS=257`, `0` dead tensors, exact FP64 Dual-`GATHER` RoPE, `ring_kv=1536`, `verify_8`, verified `test27` **90/90** & `test28` **12/12 exact** on iPhone 17 Pro) pinned in `ModelCatalog.e4b`.
-  - **Embedding model:** `PowerBeef02/embeddinggemma-2-text-270m-coreai-ane` / `embeddinggemma-2-text-270m-ane.aar` (`41026d1c`, `128,245,086` B, SHA-256 `122c2d86…1b2ece`: 4-bucket INT4 Core AI ANE bundle) pinned in `ModelCatalog.embeddingGemma`.
-  - **App (`iRT` `main`):** Verified on physical iPhone 17 Pro (`iPhone18,1`, iOS 27.2.1, `8931ed8d5a23`, 2026-11-27): `ui` **37/37**, `unit` **508/508**, `security` **12/12 (`V1–V12`, 0% breach)**, `inference` **25/25**, `files` **8/8**, `thinking` **3/3**, `memory` **4/4**, `probes` **18/18**, 200-turn `soak` **1/1** (`0.319 GB` flat graphics), rebuilt v2 64K `test27` **90/90** + `test28` **12/12 exact** (`web` 8/9: 12/13 in `test06`, benign Walmart wording citing `[1]–[5]`). Mac workbench: 13/13 Bazel (`199/199`), `MTL_DEBUG_LAYER=1` 0 errors, `swiftlint` 0 errors, `cli-test.sh unit` **438/438**, `cli-bench` flat (`-0.7%` decode).
-  - **Workflow & proxy hardening (`INF-18`):** All 13 `Agello/` static `Mutex` sites migrated to `LockedBox` (`W3-01`) + `cli-check.sh` `-O` smoke gate; stateful `agello serve` (`/v1/tokenize`, FIFO `ServeTurnQueue`, single-session prefix-KV reuse & `RemoteChatEngine` parity `W3-22..24`); `dist/.bazel.lock` + `--verify-only` XCFramework/release gates, `sim-launch.sh` `runtime_build` sync, `SUDO_ASKPASS` + `< 50%` battery preflight, and `0.09 s` `scripts/check-kb.py` (`191` KB IDs).
-  - **Completed logs:** Archived in [archive/roadmap-2026-11-phases-1-6.md](archive/roadmap-2026-11-phases-1-6.md).
-- **Next milestone:**
-  - Prepare TestFlight build & App Store Connect checklist (`agello-release`), or tackle remaining Runtime Audit Wave 3 (`P2`/`P3` kernel, executor & `ModelStore` hardening).
+- **Active shipped baseline (2026-11-27):**
+  - **Runtime (`Vendor/LiteRT-LM`):** **`agello-one-20261127`** (`3af6200d`, Build **`8931ed8d5a23`**, SwiftPM `7ee6b871…3087d`): Audit Waves 1–2, `CLiteRTLM.exp` 220-sym hiding, `.dSYM`s, `PrivacyInfo.xcprivacy`, zero forbidden frameworks, FP64 Dual-`GATHER` RoPE.
+  - **Models:** Chat `gemma-4-E4B-it-agello-v2.litertlm` (`c2758a36`, `3.69 GB`, `d6e644ce…ee3bc`, `BLOCKS=257`, `0` dead tensors, `ring_kv=1536`, `verify_8`); Embeddings `embeddinggemma-2-text-270m-ane.aar` (`41026d1c`, `128 MB`, `122c2d86…1b2ece`, 4-bucket INT4 ANE).
+  - **iPhone 17 Pro sign-off (`8931ed8d5a23`, iOS 27.2.1):** `ui` **37/37**, `unit` **508/508**, `security` **12/12 (`V1–V12`, 0%)**, `inference` **25/25**, `files` **8/8**, `thinking` **3/3**, `memory` **4/4**, `probes` **18/18**, 200-turn `soak` (`0.319 GB` flat graphics), 64K `test27` **90/90** + `test28` **12/12** (`web` 8/9 benign wording). `INF-18` (`c00b6ce`): `LockedBox`, stateful `agello serve`, `--verify-only` gates & `check-kb.py`.
+- **Phase 2 Bundle A + `GPU-45` Opt 1 (2026-11-28, Mac + iPhone 17 Pro profiled; paused before Opt B):**
+  - **Bundle A (`../LiteRT-LM@4dfd4259`, Mac + iPhone green):** `RT-34` NEON/GCD embedder (`0` bit diffs; iPhone `pf_emb` **2.5–3.3×**, `prefill +2.6%`, `TTFT -1.8%`, **`-54..-67 MB`** RAM); `RT-36` cached `minijinja` + safe `strftime_now`; `RT-40` `RewindRings` + `< 1 ms` Edit `RewindLastTurn` (`221` syms); `MS-34` conditional ANE OCR (`7/7`, JPEG `87 ms` on iPhone); `GPU-46` closed (`< 0.8%`).
+  - **`GPU-45` Opt 1 (`../LiteRT-LM@52245af5`, dual-slice `7b8195efd3ce`):** Mac `503/503` (64K `test27` **90/90**, `test28` **12/12**, `test29` **10/10**; M6 47K `+20.6%`). **iPhone 17 Pro (`A19 Pro`):** `unit` **529/529**, `thinking` **3/3**, `gate-device` **14/14** (`MemoryEnvelope` `6→3.5 GB`), `phone-bench` `typo-fix +4.1%` (`115.7 tok/s`), `-20.5 MB` GPU RAM. **45.6K `L4` finding:** `pass1_r4` hits **`1.31 ms` (`71.3 GB/s`, 93% peak)**, but `pass1_r16` SIMT hits **`4.19 ms` (`29.5 ms/step` vs `3.49 ms` old 3-op)** + `reduce_maximum` regressed **`120×` (`41 µs → 3.67 ms/step`)**.
+  - **Repo state:** `../LiteRT-LM` at `52245af5`; `iRT` holds Bundle A Swift (`AppState` rewind plumbing, `MS-34` OCR, tests), composer `+28 pt` fix (`ComposerView`, `Controls`), and MCP/skill docs on `agello-one-20261127` (`ChatEngine.rewindLastTurn()` joins Phase 2B release). Logs: [archive/roadmap-2026-11-phases-1-6.md](archive/roadmap-2026-11-phases-1-6.md).
+- **Resume next (Decision 5 Opt 1 approved):**
+  - Fix `reduce_maximum` (`-3.63 ms/step`) + build **`GPU-45` Opt B** (MSL 4.1 MPP `matmul2d` FP32 `ctO` for `R=16` & single-pass `R=32`; keep `R=4` SIMT; check `R=2`), verify Mac + `AgelloSim` + iPhone 45.6K L4/L2 & `phone-bench`, update KB, cut release & commit `iRT`.
 
 ---
 

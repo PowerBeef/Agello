@@ -1,15 +1,17 @@
 # MobileBuildMCP project config. Copy to config.yaml (git-ignored) and set
 # your iPhone's UDID (`xcrun devicectl list devices`). config.yaml is also
-# read by scripts/device-harness.sh to pick the default device.
+# read by scripts/device-harness.sh to pick the default device (uses the first
+# `deviceId:` line below).
 schemaVersion: 1
 
-# Physical iPhone only (see AGENTS.md): the simulator has no Metal path for
-# LiteRT-LM, so its workflows stay off. `device` includes project discovery,
-# schemes, build settings, clean, and coverage; session tools are always on.
-# (`debugging` is left out: it only attaches to simulators.)
-enabledWorkflows: ["device"]
+# `simulator` + `ui-automation` drive unshipped `AgelloSim` (real iOS 27 UI +
+# sandboxed features proxying Metal 4 E4B & ANE EmbeddingGemma from host
+# `agello serve`); `device` covers project discovery, schemes, build settings,
+# coverage, and ad-hoc physical iPhone builds. Benchmarks and hardware suites
+# still run through scripts/device-harness.sh and scripts/phone-bench.sh.
+enabledWorkflows: ["simulator", "ui-automation", "device"]
 
-# Default profile: build/run on the iPhone in Release (real performance).
+# Default profile: build/run on the physical iPhone in Release (real silicon).
 sessionDefaults:
   projectPath: "./Agello.xcodeproj"
   scheme: "Agello"
@@ -26,4 +28,12 @@ sessionDefaultsProfiles:
     projectPath: "./Agello.xcodeproj"
     scheme: "Agello"
     deviceId: "<your-iphone-udid>"
+    configuration: "Debug"
+
+  # iOS Simulator UI & feature workbench (start host server with scripts/sim-launch.sh).
+  # Switch with session_use_defaults_profile({ profile: "sim" }).
+  sim:
+    projectPath: "./Agello.xcodeproj"
+    scheme: "AgelloSim"
+    simulatorName: "iPhone 18 Pro"
     configuration: "Debug"

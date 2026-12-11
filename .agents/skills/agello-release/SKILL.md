@@ -5,7 +5,7 @@ description: First-release checklist for Agello (TestFlight and App Store), and 
 
 # Agello release checklist
 
-Use this only when the user decides Agello is ready for TestFlight or the App Store — never schedule or start a release unprompted. App Store Connect work uses `/opt/homebrew/bin/asc` (`BypassSandbox: true`). Load `asc-cli-usage` first, then the skill named for each step. Any Apple account mutation (IDs, records, uploads, submission) requires explicit user go-ahead first.
+Use this only when the user decides Agello is ready for TestFlight or the App Store — never schedule or start a release unprompted. App Store Connect work uses `/opt/homebrew/bin/asc` (`BypassSandbox: true`; `asc` plugin rules enforce `--read-only`/`asc diff`/`asc validate` first). Load `ios-app-store-conformance` (pre-submission binary audit + App Review playbook) and `asc-cli-usage` first, then the skill named for each step. Any Apple account mutation (IDs, records, uploads, submission) requires explicit user go-ahead first.
 
 ## Identity & Capabilities
 
@@ -29,7 +29,14 @@ Use this only when the user decides Agello is ready for TestFlight or the App St
    - Keep `NOTICE` byte-identical to `Agello/Resources/NOTICE.txt` (`cmp NOTICE Agello/Resources/NOTICE.txt`).
 5. **Export compliance.** `AgelloiOS/Info.plist` sets `ITSAppUsesNonExemptEncryption = false` (HTTPS via `URLSession` only). Revisit if custom crypto is added.
 6. **App icon.** `Agello/Assets.xcassets/AppIcon.appiconset` ships 1024 + dark + tinted variants.
-7. **Build & upload** (`asc-xcode-build`, `asc-build-lifecycle`). Release config; all three targets (`Agello`, `AgelloWidgets`, `AgelloShare`) must sign (`AgelloSim` has `SKIP_INSTALL = YES`). Wait for processing.
+7. **Build, conformance audit & upload** (`ios-app-store-conformance`, `asc-xcode-build`, `asc-build-lifecycle`). Build Release config; all three targets (`Agello`, `AgelloWidgets`, `AgelloShare`) must sign (`AgelloSim` has `SKIP_INSTALL = YES`). Before uploading, run `ios-app-store-conformance`'s automated Release bundle scanner and confirm **0 blocking findings** (no leaked debug/test switches `2.5.19`/`5.6`, zero `_dlopen` `2.5.2`, `isExcludedFromBackup` `2.23`, `PrivacyInfo.xcprivacy` parity, non-beta GA Xcode `ITMS-90111`, iPad compatibility mode `2.4.1`, upfront download-size confirmation `4.2.3(ii)`):
+   ```sh
+   python3 ~/.gemini/config/skills/ios-app-store-conformance/scripts/audit_ios_release_bundle.py \
+     --app <path/to/Release-iphoneos/Agello.app|.xcarchive|.ipa> \
+     --deny-prefix AGELLO_ --deny-prefix HARNESS_ --deny-prefix TEST_RUNNER_ \
+     --check-toolchain
+   ```
+   Upload and wait for processing.
 8. **TestFlight** (`asc-testflight-orchestration`). Requires **12 GB iPhone** (iPhone 17 Pro / Pro Max, iPhone Air, later), **iOS 27.0+**, and **`~7.0 GB` free** before starting sequential downloads:
    - `ModelStore.requiredBytes` (`sizeBytes + engineCacheBytes + 500 MB` margin):
      - **Gemma 4 E4B:** `3.69 GB` + `2.50 GB` cache + `0.50 GB` margin = **`6.69 GB`**.
@@ -38,5 +45,5 @@ Use this only when the user decides Agello is ready for TestFlight or the App St
    - No App Store 12 GB capability key exists; devices `< 12 GB` open `UnsupportedDeviceView` and download nothing. State 12 GB in store text and App Review notes (reviewers may test on 8 GB). Requirements can be relaxed later, never tightened.
 9. **Screenshots** (`asc-screenshot-resize`, `asc screenshots upload`). Capture only on physical iPhone via `scripts/device-harness.sh screenshots`, never Simulator (`asc-shots-pipeline` blocked).
 10. **Metadata** (`asc-metadata-sync`, `asc-whats-new-writer`). Lead with private on-device AI (no account, no cloud); mention ~3.8 GB model downloads and 12 GB floor.
-11. **Review** (`asc-submission-health`, `asc-release-flow`). Web search queries only terms-permitted sources (App Review 5.2.2; verify terms and document in [docs/privacy.md](../../../docs/privacy.md) and `Knowledge/Web/` before shipping). Explain model downloads, 12 GB floor, memory/background-GPU entitlements, and opt-in personal/Shortcuts confirmations in review notes.
-12. **After release** (`asc-crash-triage`). Symbolicate native LiteRT-LM or Swift crash reports with `axiom` MCP (`axiom_xcsym_crash`, `axiom_xcsym_triage`, `axiom_get_agent`).
+11. **Review** (`ios-app-store-conformance`, `asc-submission-health`, `asc-release-flow`). Web search queries only terms-permitted sources (App Review 5.2.2; verify terms and document in [docs/privacy.md](../../../docs/privacy.md) and `Knowledge/Web/` before shipping). Follow `ios-app-store-conformance` Mode 3: draft verbatim 6-bullet `2.1` Review Notes under **4,000 UTF-8 bytes** (static tensor weights `2.5.2`, ~3.8 GB download, 12 GB floor, memory/background-GPU entitlements, opt-in personal/Shortcuts confirmations, link GitHub handle to Developer account for `4.1`/`5.2`), attach a physical-device E2E review video, and use Mode 4 for any rejection or ITMS triage.
+12. **After release** (`asc-crash-triage`). Symbolicate native LiteRT-LM or Swift crash reports with `axiom` MCP (`axiom_xcsym_crash`, `axiom_xcsym_triage`, `axiom_get_agent`), and analyze MetricKit payloads (`MetricsReporter.swift`), `.memgraph` snapshots, or Instruments traces with `memorydetective` MCP (`analyzeMetricKitPayload`, `analyzeMemgraph`, `analyzeHangs`, `analyzeAnimationHitches`).

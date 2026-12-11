@@ -88,7 +88,7 @@ Google's stock Gemma 4 E4B file computes RoPE angles from FP16 position copies, 
    - `import LiteRTLM` (native XCFramework): strictly 3 `Agello/` files (`Inference/ChatEngine.swift`, `Knowledge/LiteRTEmbedder.swift`, `AppState+Benchmark.swift`) plus `AgelloCLI/Sources/Serve*.swift`.
    - `import LiteRTLMTools` (pure-Swift package product, zero binary dependency): `Inference/Tools.swift`, `Inference/PersonalActionTools.swift`, `Inference/AutomationTools.swift`, `AppState+Tools.swift`, `Inference/ChatEngineProtocol.swift`, and `AgelloSim/RemoteChatEngine.swift`.
    - Obey all rules in `agello-inference-rules`.
-3. **Re-check the privacy manifest:** `CLiteRTLM.framework` ships no `.xcprivacy` of its own; `Agello/PrivacyInfo.xcprivacy` declares its required-reason APIs (`stat`/`fstat`/`lstat` → `C617.1`, `mach_absolute_time` → `35F9.1`; `AgelloShare/PrivacyInfo.xcprivacy` declares `C617.1`). After building, verify no new categories appeared:
+3. **Re-check the privacy manifest & Release binary hygiene:** `CLiteRTLM.framework` ships `PrivacyInfo.xcprivacy` (verified by `build-xcframework.sh --verify-only`); `Agello/PrivacyInfo.xcprivacy` declares `C617.1` and `35F9.1` (`AgelloShare/PrivacyInfo.xcprivacy` declares `C617.1`). After building, verify no new required-reason categories or `_dlopen` symbols appeared (and run `ios-app-store-conformance`'s `audit_ios_release_bundle.py` before TestFlight/App Store uploads):
    ```sh
    F=$(find ~/Library/Developer/Xcode/DerivedData/Agello-*/SourcePackages/artifacts/litert-lm \
      -path "*ios-arm64/CLiteRTLM.framework/CLiteRTLM" | head -1)

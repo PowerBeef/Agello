@@ -89,6 +89,10 @@ protocol ChatEngineProtocol: Sendable {
   /// (it decodes greedily) and `seed` (every new conversation otherwise starts at 0 and repeats
   /// its reply; probe 18). Kept through `fitContext`; the next `reseed(history:)` or `load` ends it.
   func reseedSampling(history: [(role: ChatRole, text: String)], seed: Int) async throws
+  /// Rewind the live conversation's KV cache and history back to just before the last top-level
+  /// user turn (`< 1 ms` in-place undo when local ring KV caches have not wrapped). Returns `true`
+  /// when rewound in place, or `false` when the caller must fall back to ``reseed(history:)``.
+  func rewindLastTurn() async -> Bool
   /// Make room in the context window for the next message plus a reply,
   /// replaying a trimmed `history` (the thread's turns before this message)
   /// when needed. Returns true when older turns were dropped.
@@ -137,6 +141,7 @@ extension ChatEngineProtocol {
   nonisolated var requiresLocalModelFile: Bool { true }
   nonisolated var engineDisplayName: String { "LiteRT-LM" }
   func engineSettingsChanged(for newOptions: InferenceOptions) async -> Bool { false }
+  func rewindLastTurn() async -> Bool { false }
 }
 
 // MARK: - Mock engine (previews, UI tests)
@@ -196,9 +201,13 @@ actor MockChatEngine: ChatEngineProtocol {
       await withCheckedContinuation { gate = $0 }
       helperWaiting = false
     }
-    if !helpersKeepConversation { held = [] }
+    if !helpersKeepConversation {
+      held = []
+      canRewindLastTurn = false
+    }
     if helperCancelRequested {
       lastHelperKeptConversation = false
+      canRewindLastTurn = false
       throw ChatError.generationCancelled
     }
     lastHelperKeptConversation = helpersKeepConversation
@@ -233,6 +242,7 @@ actor MockChatEngine: ChatEngineProtocol {
     loadedModel = nil
     held = []
     poisoned = false
+    canRewindLastTurn = false
     if loadDelay > .zero { try? await Task.sleep(for: loadDelay) }
     loadedModel = spec.id
     loadResult = InferencePlanner.resolve(options: options, model: spec.id, memoryBytes: memoryBytes)
@@ -259,6 +269,7 @@ actor MockChatEngine: ChatEngineProtocol {
     reseedLog.append(history.map(\.text))
     held = history.map(\.text)
     poisoned = false
+    canRewindLastTurn = false
   }
 
   /// Seeds of the sampling conversations (Regenerate), in order.
@@ -266,6 +277,25 @@ actor MockChatEngine: ChatEngineProtocol {
   func reseedSampling(history: [(role: ChatRole, text: String)], seed: Int) async throws {
     samplingSeeds.append(seed)
     try await reseed(history: history)
+  }
+
+  /// Whether `rewindLastTurn()` succeeds (tests can disable it to simulate ring-wrap fallback).
+  private(set) var allowRewindLastTurn = true
+  func setAllowRewindLastTurn(_ value: Bool) { allowRewindLastTurn = value }
+  /// Test instrumentation: how often `rewindLastTurn()` was called and succeeded.
+  private(set) var rewindCallCount = 0
+  private(set) var rewindSuccessCount = 0
+  private var canRewindLastTurn = false
+
+  func rewindLastTurn() async -> Bool {
+    rewindCallCount += 1
+    guard allowRewindLastTurn, canRewindLastTurn, !poisoned, !generating, !helperRunning,
+      held.count >= 2
+    else { return false }
+    held.removeLast(2)
+    canRewindLastTurn = false
+    rewindSuccessCount += 1
+    return true
   }
 
   /// Scripted `fitContext` outcome (tests): `.success(true)` = trimmed.
@@ -283,7 +313,10 @@ actor MockChatEngine: ChatEngineProtocol {
   ) async throws -> Bool {
     fitCalls += 1
     // Like the live engine: a message too long even alone is found on an empty conversation.
-    if case .failure = fitResult { held = [] }
+    if case .failure = fitResult {
+      held = []
+      canRewindLastTurn = false
+    }
     return try fitResult.get()
   }
 
@@ -373,8 +406,14 @@ actor MockChatEngine: ChatEngineProtocol {
     defer { streamFailure = nil }
     return streamFailure
   }
-  private func poison() { poisoned = true }
-  private func hold(_ text: String, _ reply: String) { held += [text, reply] }
+  private func poison() {
+    poisoned = true
+    canRewindLastTurn = false
+  }
+  private func hold(_ text: String, _ reply: String) {
+    held += [text, reply]
+    canRewindLastTurn = true
+  }
 
   private func setGenerating(_ value: Bool) {
     generating = value

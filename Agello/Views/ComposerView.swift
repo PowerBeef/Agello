@@ -458,18 +458,25 @@ struct ChatComposerView: View {
         .padding(.horizontal, Theme.Spacing.sm)
         .padding(.top, Theme.Spacing.sm)
         .accessibilityIdentifier("chat.input")
-      HStack(spacing: Theme.Spacing.sm) {
-        attachMenu
-        // Titled pills when they fit, icons otherwise; priority over the spacer so a title
-        // never truncates to "T…".
-        ViewThatFits(in: .horizontal) {
-          modeToggles(iconOnly: false)
-          modeToggles(iconOnly: true)
+      // Zero outer spacing avoids a double gap around the Spacer so Think and Search keep their
+      // labels across larger Dynamic Type and Bold Text, falling back to icons at AX sizes.
+      HStack(spacing: 0) {
+        HStack(spacing: Theme.Spacing.tight) {
+          attachMenu
+          // Titled pills when they fit, icons otherwise; priority over the spacer so a title
+          // never truncates to "T…".
+          ViewThatFits(in: .horizontal) {
+            modeToggles(iconOnly: false)
+            modeToggles(iconOnly: true)
+          }
+          .layoutPriority(1)
         }
         .layoutPriority(1)
-        Spacer(minLength: 0)
-        micButton
-        actionButton
+        Spacer(minLength: Theme.Spacing.tight)
+        HStack(spacing: Theme.Spacing.tight) {
+          micButton
+          actionButton
+        }
       }
     }
     .padding(Theme.Spacing.snug)
@@ -615,7 +622,7 @@ struct ChatComposerView: View {
   }
 
   private func modeToggles(iconOnly: Bool) -> some View {
-    HStack(spacing: Theme.Spacing.sm) {
+    HStack(spacing: Theme.Spacing.tight) {
       thinkToggle(iconOnly: iconOnly)
       if appState.webSettings.allowed {
         searchToggle(iconOnly: iconOnly)
